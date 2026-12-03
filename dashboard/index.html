@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Radar — pre-token protocols ranked by fitted implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="mast">
+  <div class="mast-in">
+    <div>
+      <p class="kicker">Token radar · pre-token protocols</p>
+      <h1>Which protocol is worth farming next?</h1>
+      <p class="lede">Every protocol that records no token, ranked by the value its token would carry if the protocol's record stayed as it is — priced by a model fitted on the protocols whose tokens already trade. Implied values are this entry's claim, never make.fun's.</p>
+    </div>
+    <dl class="mast-facts" id="mastFacts"></dl>
+  </div>
+</header>
+<nav class="tabs" aria-label="Views">
+  <button type="button" data-view="board" class="on" id="tabBoard">Board</button>
+  <button type="button" data-view="live" id="tabLive">Traded peers</button>
+  <button type="button" data-view="method" id="tabMethod">Model &amp; method</button>
+</nav>
+<main>
+  <section id="view-board" class="view on" aria-label="Ranked board">
+    <div class="stats" id="stats"></div>
+    <form class="controls" id="controls" action="#" onsubmit="return false">
+      <label>Search <input id="q" type="search" placeholder="name or slug" autocomplete="off"></label>
+      <label>Category <select id="cat"><option value="">All categories</option></select></label>
+      <label>Chain <select id="chain"><option value="">All chains</option></select></label>
+      <label>Sort by
+        <select id="sort">
+          <option value="implied">Implied value</option>
+          <option value="tvl">TVL</option>
+          <option value="growth">7-day growth</option>
+          <option value="multiple">Implied / TVL</option>
+          <option value="age">Age</option>
+        </select>
+      </label>
+      <label class="check"><input id="watch" type="checkbox"> Watchlist only</label>
+    </form>
+    <p class="count" id="count"></p>
+    <div class="board-wrap">
+      <table class="board" id="board">
+        <thead><tr>
+          <th data-k="rank">#</th>
+          <th data-k="name">Protocol</th>
+          <th data-k="category">Category</th>
+          <th data-k="tvl">TVL</th>
+          <th data-k="growth">7d</th>
+          <th data-k="multiple">Impl. / TVL</th>
+          <th data-k="implied">Implied value</th>
+          <th data-k="age">Age</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="hint">Click a row for its detail: the model's arithmetic, its peer context and its eight-step farm plan.</p>
+    <article class="detail" id="detail" aria-live="polite"></article>
+  </section>
+  <section id="view-live" class="view" aria-label="Traded peers">
+    <h2>The traded peers the model is fitted on</h2>
+    <p class="sec-lede">These protocols already have a token, so the board shows the market's own value for them — their market cap — not a model's. They are the comparables: the regression is fitted on <span id="liveN"></span> of them, and the category shifts come from their residuals.</p>
+    <div class="board-wrap">
+      <table class="board" id="liveTable">
+        <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>MCap / TVL</th><th>7d</th></tr></thead>
+        <tbody id="liveRows"></tbody>
+      </table>
+    </div>
+  </section>
+  <section id="view-method" class="view" aria-label="Model and method">
+    <h2>How the implied value is priced</h2>
+    <div class="method-grid">
+      <div class="card">
+        <h3>The fitted equation</h3>
+        <p class="eq" id="equation"></p>
+        <p>Every coefficient is fitted on the snapshot's own traded protocols by ordinary least squares in log space — nothing is asserted and no name is special-cased. The slope under 1 says value grows slower than TVL: doubling a protocol's TVL lifts its implied value by less than double. The growth coefficient is negative: a seven-day TVL spike that has not held predicts a lower multiple, so the model discounts hot money. Age enters in logs, so the first year matters more than the fifth.</p>
+      </div>
+      <div class="card">
+        <h3>Held-out validation</h3>
+        <p>Five-fold cross-validation on the traded set: the model is fitted on four fifths and asked to price the fifth it never saw. Errors are |log<sub>10</sub> error| against the true market cap.</p>
+        <table class="mini" id="validTable"></table>
+        <p id="validNote"></p>
+      </div>
+    </div>
+    <div class="card">
+      <h3>How the board is built</h3>
+      <ol class="steps">
+        <li>The snapshot's <b id="scannedN"></b> protocols are scanned. A protocol is rankable when it records no token, is not a centralised exchange, a bridge, a canonical bridge or a restaked-BTC product, is not a versioned pool, is not a wrapped or staked product of a token that already trades, and does not begin with an exchange's name. Bridges stay off the board because the token they move already trades under another name.</li>
+        <li>Every protocol on the snapshot's watchlist is ranked — the watchlist is the floor, never the ceiling — plus every other rankable protocol, <b id="boardN"></b> rows in all.</li>
+        <li>Each row's farm plan is eight steps built from the protocol's own category, chains, TVL, age and seven-day move, with a cost and a time on every step.</li>
+        <li>The page renders with no network: all figures come from the data file written beside it by the same program that wrote the board.</li>
+      </ol>
+      <p class="fine">Source: <span id="srcNote"></span>. The snapshot carries no ranking, no implied value and no farm plan — deriving them is this entry's work. A protocol on the board records no token; that is not proof it has none.</p>
+    </div>
+    <div class="card">
+      <h3>Category effects</h3>
+      <p>Each category's shift is its traded peers' mean residual, shrunk toward zero by peer count — a category with few peers barely moves the price. The median ratio beside it is the category's median market-cap / TVL among traded peers.</p>
+      <div class="board-wrap"><table class="mini" id="catTable"></table></div>
+    </div>
+  </section>
+</main>
+<footer>
+  <p>Token Radar · model <span id="modelVer"></span> · snapshot as of <span id="asOf"></span> · Implied values are this entry's own claim. Farm at your own risk: never deposit what a lock-up would trap, and never pay to claim.</p>
+</footer>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
