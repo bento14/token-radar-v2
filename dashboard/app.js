@@ -1,0 +1,311 @@
+// Token Radar page: renders the ranked board from window.RADAR (data.js),
+// with search, filters, sorting, a detail view per protocol, the traded
+// peers and the model's method. No network: every figure comes from data.js.
+(() => {
+  var D = window.RADAR;
+  if (!D) { document.body.textContent = 'Token Radar: data.js did not load.'; return; }
+
+  function $(id) { return document.getElementById(id); }
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+  function usd(n) {
+    if (n === null || n === undefined) return '—';
+    if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return '$' + (n / 1e6).toFixed(1) + 'M';
+    if (n >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+    return '$' + String(Math.round(n));
+  }
+  function usdFull(n) {
+    if (n === null || n === undefined) return '—';
+    return '$' + Math.round(n).toLocaleString('en-US');
+  }
+  function pct(n) {
+    if (n === null || n === undefined) return '—';
+    return (n >= 0 ? '+' : '') + n.toFixed(1) + '%';
+  }
+  function ageText(days) {
+    if (days === null || days === undefined) return '—';
+    if (days < 30) return days + 'd';
+    if (days < 365) return Math.round(days / 30) + 'mo';
+    return (days / 365).toFixed(1) + 'y';
+  }
+  function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
+
+  var watch = new Set(D.watchlist || []);
+  var rows = D.rows;
+  var maxImplied = rows.length ? rows[0].implied_value_usd : 1;
+
+  // ---- header facts and stats ----
+  var facts = [
+    ['Protocols scanned', String(D.scanned)],
+    ['Watchlist', String(D.watchlist_size)],
+    ['Rows ranked', String(D.board_size)],
+    ['Traded peers fitted', String(D.fit.liveCount)],
+  ];
+  var mf = $('mastFacts');
+  facts.forEach(function (f) {
+    var wrap = el('div');
+    wrap.appendChild(el('dt', null, f[0]));
+    wrap.appendChild(el('dd', null, f[1]));
+    mf.appendChild(wrap);
+  });
+  var med = rows.length ? rows[Math.floor(rows.length / 2)].implied_value_usd : 0;
+  var stats = [
+    ['Top implied value', usd(rows.length ? rows[0].implied_value_usd : 0), rows.length ? rows[0].name : ''],
+    ['Median implied value', usd(med), 'across ' + rows.length + ' ranked rows'],
+    ['Held-out median error', '×' + Math.pow(10, D.fit.fittedMedianErr).toFixed(1), '5-fold, vs ×' + Math.pow(10, D.fit.baseMedianErr).toFixed(1) + ' baseline'],
+    ['Fitted slope', D.fit.slope.toFixed(2), 'log value vs log TVL'],
+  ];
+  var st = $('stats');
+  stats.forEach(function (s) {
+    var box = el('div', 'stat');
+    box.appendChild(el('div', 'k', s[0]));
+    box.appendChild(el('div', 'v', s[1]));
+    box.appendChild(el('div', 's', s[2]));
+    st.appendChild(box);
+  });
+
+  // ---- filter controls ----
+  var catSel = $('cat'), chainSel = $('chain');
+  var cats = [], chains = [];
+  rows.forEach(function (r) {
+    if (r.category && cats.indexOf(r.category) < 0) cats.push(r.category);
+    (r.chains || []).forEach(function (c) { if (chains.indexOf(c) < 0) chains.push(c); });
+  });
+  cats.sort(); chains.sort();
+  cats.forEach(function (c) {
+    var o = el('option', null, c);
+    o.value = c;
+    catSel.appendChild(o);
+  });
+  chains.forEach(function (c) {
+    var o = el('option', null, c);
+    o.value = c;
+    chainSel.appendChild(o);
+  });
+
+  /** Short chain list for a row: the first three, then how many more. */
+  function chainLabel(list) {
+    var shown = (list || []).slice(0, 3);
+    var rest = (list || []).length - shown.length;
+    return shown.join(', ') + (rest > 0 ? ' +' + rest + ' more' : '');
+  }
+
+  var state = { q: '', cat: '', chain: '', sort: 'implied', watchOnly: false, selected: null };
+
+  function sortRows(list, key) {
+    var copy = list.slice();
+    var cmp = {
+      implied: function (a, b) { return b.implied_value_usd - a.implied_value_usd; },
+      tvl: function (a, b) { return b.tvl_usd - a.tvl_usd; },
+      growth: function (a, b) { return (b.change_7d || 0) - (a.change_7d || 0); },
+      multiple: function (a, b) { return b.multiple - a.multiple; },
+      age: function (a, b) { return (b.age_days || 0) - (a.age_days || 0); },
+      rank: function (a, b) { return a.rank - b.rank; },
+      name: function (a, b) { return a.name < b.name ? -1 : 1; },
+      category: function (a, b) { return (a.category || '') < (b.category || '') ? -1 : 1; },
+    }[key] || cmp.implied;
+    copy.sort(function (a, b) { return cmp(a, b) || (a.slug < b.slug ? -1 : 1); });
+    return copy;
+  }
+
+  function filteredRows() {
+    var needle = state.q.trim().toLowerCase();
+    return rows.filter(function (r) {
+      if (state.watchOnly && !watch.has(r.slug)) return false;
+      if (state.cat && r.category !== state.cat) return false;
+      if (state.chain && (r.chains || []).indexOf(state.chain) < 0) return false;
+      if (needle && (r.name.toLowerCase().indexOf(needle) < 0 && r.slug.indexOf(needle) < 0)) return false;
+      return true;
+    });
+  }
+
+  function renderBoard() {
+    var list = sortRows(filteredRows(), state.sort);
+    var tb = $('rows');
+    tb.textContent = '';
+    list.forEach(function (r) {
+      var tr = document.createElement('tr');
+      if (state.selected === r.slug) tr.className = 'sel';
+      tr.setAttribute('data-slug', r.slug);
+      var cells = [
+        ['num', String(r.rank)],
+        [null, null],
+        [null, r.category || '—'],
+        ['num', usd(r.tvl_usd)],
+        ['num ' + (r.change_7d === null ? '' : r.change_7d >= 0 ? 'pos' : 'neg'), pct(r.change_7d)],
+        ['num', r.multiple.toFixed(2) + '×'],
+        [null, null],
+        ['num', ageText(r.age_days)],
+      ];
+      cells.forEach(function (c, i) {
+        var td = el('td', c[0]);
+        if (i === 1) {
+          var nm = el('div', 'nm', r.name);
+          if (watch.has(r.slug)) { var t = el('span', 'tag', 'WATCHLIST'); nm.appendChild(t); }
+          var sub = el('span', 'sub', r.slug + ' · ' + chainLabel(r.chains));
+          td.appendChild(nm); td.appendChild(sub);
+        } else if (i === 6) {
+          var v = el('div', null, usdFull(r.implied_value_usd));
+          var bar = el('span', 'bar');
+          var fill = el('i');
+          fill.style.width = Math.max(2, Math.round(100 * r.implied_value_usd / maxImplied)) + '%';
+          bar.appendChild(fill);
+          td.appendChild(v); td.appendChild(bar);
+        } else {
+          td.textContent = c[1];
+        }
+        tr.appendChild(td);
+      });
+      tr.addEventListener('click', function () { selectRow(r.slug); });
+      tb.appendChild(tr);
+    });
+    $('count').textContent = list.length + ' of ' + rows.length + ' rows' +
+      (state.cat ? ' · ' + state.cat : '') + (state.chain ? ' · ' + state.chain : '') +
+      (state.watchOnly ? ' · watchlist only' : '');
+  }
+
+  // ---- detail view ----
+  function selectRow(slug) {
+    state.selected = slug;
+    var r = null;
+    for (var i = 0; i < rows.length; i++) if (rows[i].slug === slug) { r = rows[i]; break; }
+    if (!r) return;
+    renderBoard();
+    var det = $('detail');
+    det.textContent = '';
+    var h = el('h2', null, r.name);
+    if (watch.has(r.slug)) h.appendChild(el('span', 'tag', 'WATCHLIST'));
+    det.appendChild(h);
+    det.appendChild(el('p', 'meta',
+      r.slug + ' · ' + (r.category || 'uncategorised') + ' · ' + chainLabel(r.chains) + ' of ' + (r.chains || []).length + ' chains' +
+      ' · TVL ' + usdFull(r.tvl_usd) + ' · 7d ' + pct(r.change_7d) + ' · tracked ' + ageText(r.age_days)));
+    det.appendChild(el('h3', null, 'Implied value — the model’s arithmetic'));
+    var f = r.fit;
+    var grid = el('dl', 'grid2');
+    var terms = [
+      ['Implied value', usdFull(r.implied_value_usd)],
+      ['Implied / TVL', r.multiple.toFixed(3) + '×'],
+      ['Intercept', f.intercept.toFixed(3)],
+      ['TVL term', f.tvl_term.toFixed(3) + '  (' + D.fit.slope.toFixed(3) + ' × log10 TVL)'],
+      ['Growth term', f.growth_term.toFixed(3) + '  (' + D.fit.growthCoef.toFixed(3) + ' × growth)'],
+      ['Age term', f.age_term.toFixed(3) + '  (' + D.fit.ageCoef.toFixed(3) + ' × log10 age)'],
+      ['Category shift', (f.category_shift >= 0 ? '+' : '') + f.category_shift.toFixed(3)],
+      ['Category peers', String(f.peers) + ' traded · median ratio ' + f.category_median_ratio.toFixed(3) + '×'],
+      ['log10 implied value', f.log_value.toFixed(3)],
+    ];
+    terms.forEach(function (t) {
+      var wrap = el('div');
+      wrap.appendChild(el('dt', null, t[0]));
+      wrap.appendChild(el('dd', null, t[1]));
+      grid.appendChild(wrap);
+    });
+    det.appendChild(grid);
+    det.appendChild(el('p', 'eqline', 'log10(value) = ' + f.intercept.toFixed(3) + ' + ' + f.tvl_term.toFixed(3) + ' + ' + f.growth_term.toFixed(3) + ' + ' + f.age_term.toFixed(3) + ' + ' + f.category_shift.toFixed(3) + ' = ' + f.log_value.toFixed(3) + '  →  ' + usdFull(r.implied_value_usd)));
+    det.appendChild(el('h3', null, 'Farm plan — eight steps'));
+    var plan = el('ol', 'plan');
+    var steps = D.plans && D.plans[r.slug] ? D.plans[r.slug] : [];
+    steps.forEach(function (s) {
+      var li = el('li');
+      var m = s.match(/^(.*) Cost: (.*)\. Time: (.*)\.$/);
+      if (m) {
+        li.appendChild(document.createTextNode(m[1] + ' '));
+        li.appendChild(el('span', 'cost', 'Cost: ' + m[2] + ' · Time: ' + m[3]));
+      } else {
+        li.textContent = s;
+      }
+      plan.appendChild(li);
+    });
+    det.appendChild(plan);
+    det.appendChild(el('p', 'fine', 'The plan is built from this protocol’s own record — category, chains, TVL, age and seven-day move — and its implied value is this entry’s claim, not a promise the token will exist or be worth this much.'));
+    try {
+      var u = new URL(window.location.href);
+      u.hash = 'p=' + slug;
+      history.replaceState(null, '', u.toString());
+    } catch (e) { /* hash only */ }
+    det.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  // ---- live peers ----
+  var lt = $('liveRows');
+  D.live.forEach(function (p) {
+    var tr = document.createElement('tr');
+    [p.name, p.category || '—', usd(p.tvl_usd), usdFull(p.mcap_usd), p.ratio.toFixed(2) + '×', pct(p.change_7d)].forEach(function (v, i) {
+      var td = el('td', i >= 2 ? 'num' : null, v);
+      if (i === 5 && p.change_7d !== null) td.className = 'num ' + (p.change_7d >= 0 ? 'pos' : 'neg');
+      tr.appendChild(td);
+    });
+    lt.appendChild(tr);
+  });
+  $('liveN').textContent = String(D.fit.liveCount);
+
+  // ---- method view ----
+  var fit = D.fit;
+  $('equation').textContent = 'log10(market cap) = ' + fit.intercept.toFixed(3) + ' + ' + fit.slope.toFixed(3) +
+    ' × log10(TVL) ' + (fit.growthCoef >= 0 ? '+ ' : '− ') + Math.abs(fit.growthCoef).toFixed(3) +
+    ' × growth ' + (fit.ageCoef >= 0 ? '+ ' : '− ') + Math.abs(fit.ageCoef).toFixed(3) +
+    ' × log10(age in days + 1) + category shift';
+  var vt = $('validTable');
+  vt.innerHTML = '<thead><tr><th>Model</th><th class="num">Median |log10| error</th><th class="num">Mean |log10| error</th><th class="num">Median factor</th></tr></thead><tbody>' +
+    '<tr><td>Fitted peer regression</td><td class="num">' + fit.fittedMedianErr.toFixed(3) + '</td><td class="num">' + fit.fittedMeanErr.toFixed(3) + '</td><td class="num">×' + Math.pow(10, fit.fittedMedianErr).toFixed(1) + '</td></tr>' +
+    '<tr><td>Median-multiple baseline</td><td class="num">' + fit.baseMedianErr.toFixed(3) + '</td><td class="num">' + fit.baseMeanErr.toFixed(3) + '</td><td class="num">×' + Math.pow(10, fit.baseMedianErr).toFixed(1) + '</td></tr></tbody>';
+  $('validNote').textContent = 'The fitted model’s held-out median error is ' +
+    Math.round(100 * (1 - fit.fittedMedianErr / fit.baseMedianErr)) + '% below the baseline’s, on the same five folds of the same ' +
+    fit.liveCount + ' traded protocols. A factor of ×3.4 means the typical held-out prediction lands within about three and a half times the true market cap — wide, and stated honestly: implied values rank protocols, they do not price them to the dollar.';
+  var ct = $('catTable');
+  var catHtml = '<thead><tr><th>Category</th><th class="num">Traded peers</th><th class="num">Median MCap / TVL</th><th class="num">Shift</th></tr></thead><tbody>';
+  D.categories.forEach(function (c) {
+    catHtml += '<tr><td>' + esc(c.name) + '</td><td class="num">' + c.peers + '</td><td class="num">' + c.median_ratio.toFixed(3) + '×</td><td class="num">' + (c.shift >= 0 ? '+' : '') + c.shift.toFixed(3) + '</td></tr>';
+  });
+  ct.innerHTML = catHtml + '</tbody>';
+  $('scannedN').textContent = String(D.scanned);
+  $('boardN').textContent = String(D.board_size);
+  $('srcNote').textContent = D.source + ', as of ' + D.as_of;
+  $('modelVer').textContent = D.model_version;
+  $('asOf').textContent = D.as_of;
+
+  // ---- tabs ----
+  function showView(name) {
+    document.querySelectorAll('.tabs button').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-view') === name);
+    });
+    document.querySelectorAll('.view').forEach(function (v) {
+      v.classList.toggle('on', v.id === 'view-' + name);
+    });
+  }
+  document.querySelectorAll('.tabs button').forEach(function (b) {
+    b.addEventListener('click', function () { showView(b.getAttribute('data-view')); });
+  });
+
+  // ---- controls ----
+  $('q').addEventListener('input', function (e) { state.q = e.target.value; renderBoard(); });
+  catSel.addEventListener('change', function (e) { state.cat = e.target.value; renderBoard(); });
+  chainSel.addEventListener('change', function (e) { state.chain = e.target.value; renderBoard(); });
+  $('sort').addEventListener('change', function (e) { state.sort = e.target.value; renderBoard(); });
+  $('watch').addEventListener('change', function (e) { state.watchOnly = e.target.checked; renderBoard(); });
+  document.querySelectorAll('#board thead th').forEach(function (th) {
+    th.addEventListener('click', function () {
+      var k = th.getAttribute('data-k');
+      if (k) { state.sort = k; $('sort').value = k; renderBoard(); }
+    });
+  });
+
+  // ---- routing: #p=slug opens the detail, #view= switches tabs ----
+  function applyHash() {
+    var h = window.location.hash.replace(/^#/, '');
+    var parts = h.split('&');
+    parts.forEach(function (part) {
+      var kv = part.split('=');
+      if (kv[0] === 'p' && kv[1]) state.selected = decodeURIComponent(kv[1]);
+      if (kv[0] === 'view' && kv[1]) showView(kv[1]);
+      if (kv[0] === 'category' && kv[1]) { state.cat = decodeURIComponent(kv[1]); catSel.value = state.cat; }
+    });
+  }
+  applyHash();
+  renderBoard();
+  if (state.selected) selectRow(state.selected);
+})();
