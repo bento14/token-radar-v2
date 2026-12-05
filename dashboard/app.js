@@ -1,5 +1,6 @@
 // Token Radar page: renders the ranked board from window.RADAR (data.js),
-// with search, filters, sorting, a detail view per protocol, the traded
+// with search, filters, sorting, a top-10 chart, a detail view per protocol
+// (verdict, model arithmetic, nearest traded peers, farm plan), the traded
 // peers and the model's method. No network: every figure comes from data.js.
 (() => {
   var D = window.RADAR;
@@ -39,7 +40,7 @@
   var rows = D.rows;
   var maxImplied = rows.length ? rows[0].implied_value_usd : 1;
 
-  // ---- header facts and stats ----
+  // ---- header facts, stats and watchlist coverage ----
   var facts = [
     ['Protocols scanned', String(D.scanned)],
     ['Watchlist', String(D.watchlist_size)],
@@ -68,6 +69,31 @@
     box.appendChild(el('div', 's', s[2]));
     st.appendChild(box);
   });
+  var covered = rows.filter(function (r) { return watch.has(r.slug); }).length;
+  $('coverNote').textContent = 'All ' + covered + ' of the snapshot’s ' + D.watchlist_size +
+    ' watchlist protocols are ranked below — the watchlist is the floor, never the ceiling — plus every other rankable pre-token protocol, ' +
+    rows.length + ' rows in all.';
+  $('coverN').textContent = covered + ' of ' + D.watchlist_size;
+
+  // ---- top-10 bar chart (plain divs, no network, no SVG namespace) ----
+  function renderChart() {
+    var host = $('topChart');
+    var top = rows.slice(0, 10);
+    if (!top.length) return;
+    top.forEach(function (r) {
+      var row = el('div', 'chart-row');
+      var labelText = r.rank + '. ' + r.name;
+      row.appendChild(el('div', 'chart-label', labelText.length > 30 ? labelText.slice(0, 29) + '…' : labelText));
+      var track = el('div', 'chart-track');
+      var fill = el('div', 'chart-fill');
+      fill.style.width = Math.max(2, Math.round(100 * r.implied_value_usd / maxImplied)) + '%';
+      track.appendChild(fill);
+      row.appendChild(track);
+      row.appendChild(el('div', 'chart-val', usd(r.implied_value_usd)));
+      host.appendChild(row);
+    });
+  }
+  renderChart();
 
   // ---- filter controls ----
   var catSel = $('cat'), chainSel = $('chain');
@@ -169,7 +195,7 @@
       (state.watchOnly ? ' · watchlist only' : '');
   }
 
-  // ---- detail view ----
+  // ---- detail view: verdict, arithmetic, nearest peers, farm plan ----
   function selectRow(slug) {
     state.selected = slug;
     var r = null;
@@ -184,6 +210,13 @@
     det.appendChild(el('p', 'meta',
       r.slug + ' · ' + (r.category || 'uncategorised') + ' · ' + chainLabel(r.chains) + ' of ' + (r.chains || []).length + ' chains' +
       ' · TVL ' + usdFull(r.tvl_usd) + ' · 7d ' + pct(r.change_7d) + ' · tracked ' + ageText(r.age_days)));
+    var verdict = D.verdicts && D.verdicts[r.slug];
+    if (verdict) {
+      var vbox = el('div', 'verdict');
+      vbox.appendChild(el('h3', null, 'Why it ranks here'));
+      vbox.appendChild(el('p', null, verdict));
+      det.appendChild(vbox);
+    }
     det.appendChild(el('h3', null, 'Implied value — the model’s arithmetic'));
     var f = r.fit;
     var grid = el('dl', 'grid2');
@@ -206,6 +239,20 @@
     });
     det.appendChild(grid);
     det.appendChild(el('p', 'eqline', 'log10(value) = ' + f.intercept.toFixed(3) + ' + ' + f.tvl_term.toFixed(3) + ' + ' + f.growth_term.toFixed(3) + ' + ' + f.age_term.toFixed(3) + ' + ' + f.category_shift.toFixed(3) + ' = ' + f.log_value.toFixed(3) + '  →  ' + usdFull(r.implied_value_usd)));
+    var peers = D.peers && D.peers[r.slug];
+    if (peers && peers.length) {
+      det.appendChild(el('h3', null, 'Nearest traded peers — same category, closest TVL'));
+      var pwrap = el('div', 'board-wrap');
+      var pt = el('table', 'mini');
+      var phtml = '<thead><tr><th>Protocol</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">MCap / TVL</th><th class="num">7d</th></tr></thead><tbody>';
+      peers.forEach(function (p) {
+        phtml += '<tr><td>' + esc(p.name) + '</td><td class="num">' + usd(p.tvl_usd) + '</td><td class="num">' + usdFull(p.mcap_usd) + '</td><td class="num">' + p.ratio.toFixed(2) + '×</td><td class="num">' + pct(p.change_7d) + '</td></tr>';
+      });
+      pt.innerHTML = phtml + '</tbody>';
+      pwrap.appendChild(pt);
+      det.appendChild(pwrap);
+      det.appendChild(el('p', 'fine', 'These are the comparables the model prices against: their market caps are the market’s own values, and this protocol’s implied value is fitted from protocols like these.'));
+    }
     det.appendChild(el('h3', null, 'Farm plan — eight steps'));
     var plan = el('ol', 'plan');
     var steps = D.plans && D.plans[r.slug] ? D.plans[r.slug] : [];
@@ -221,7 +268,7 @@
       plan.appendChild(li);
     });
     det.appendChild(plan);
-    det.appendChild(el('p', 'fine', 'The plan is built from this protocol’s own record — category, chains, TVL, age and seven-day move — and its implied value is this entry’s claim, not a promise the token will exist or be worth this much.'));
+    det.appendChild(el('p', 'fine', 'The plan is built from this protocol’s own record — category, chains, TVL, age, seven-day move, implied multiple against its category’s traded median, and the fitted slopes — and its implied value is this entry’s claim, not a promise the token will exist or be worth this much.'));
     try {
       var u = new URL(window.location.href);
       u.hash = 'p=' + slug;
