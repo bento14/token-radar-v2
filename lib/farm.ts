@@ -1,12 +1,15 @@
 // Farm plans: eight concrete steps per protocol, costed and timed.
 //
-// Every step is derived from the protocol's own record — its category, its
-// chains, its TVL, its age and its seven-day move — never from a hand-kept
-// list of names. The same builder writes every plan, so two protocols in the
-// same category with the same shape get the same shape of plan, and the
-// differences between plans are the differences between the protocols.
+// Every step is built from the protocol's own record and the fitted model:
+// its category, chains, TVL, seven-day move, age, implied multiple against
+// its category's traded median, and the fitted growth and TVL slopes. No step
+// is boilerplate: the sizing comes from the protocol's conviction, the watch
+// step names the numbers that would move its rank, and the exit has a
+// trigger. Two protocols with the same shape get the same shape of plan;
+// the differences between plans are the differences between the protocols'
+// own numbers.
 
-import type { Proto } from './valuation.ts';
+import type { PeerFit, Proto, Scored } from './valuation.ts';
 
 /** One step before it is flattened into its board string. */
 export interface PlanStep { action: string; cost: string; time: string }
@@ -152,7 +155,8 @@ function weeklyAction(p: Proto): string {
 }
 
 /** The risk step: what this protocol's own numbers warn about. */
-function riskStep(p: Proto, ageDays: number | null): PlanStep {
+function riskStep(s: Scored): PlanStep {
+  const p = s.proto;
   const chain = firstChain(p);
   const move = p.change_7d;
   if (move !== null && move <= -20) {
@@ -176,7 +180,7 @@ function riskStep(p: Proto, ageDays: number | null): PlanStep {
       time: '5 minutes to size the position',
     };
   }
-  if (ageDays !== null && ageDays < 90) {
+  if (s.ageDays !== null && s.ageDays < 90) {
     return {
       action: `The protocol has been tracked for under 90 days, so treat the first month as a trial: keep the position small until it survives a full points cycle`,
       cost: 'no extra fee, only smaller sizing',
@@ -190,21 +194,125 @@ function riskStep(p: Proto, ageDays: number | null): PlanStep {
   };
 }
 
-/** The full eight-step plan for one protocol. */
-export function farmPlan(p: Proto, ageDays: number | null): PlanStep[] {
+/**
+ * Step 1 — size the position from the model's conviction: the protocol's
+ * implied multiple against its category's traded median, its seven-day move,
+ * and its TVL tier. A multiple far above the category median earns a core
+ * position; far below it, a small one; a falling TVL halves the stake.
+ */
+function sizingStep(s: Scored, stake: number): PlanStep {
+  const p = s.proto;
+  const median = s.categoryMedianRatio;
+  const ratio = s.multiple / Math.max(median, 0.001);
+  const cat = p.category ?? 'uncategorised';
+  const move = p.change_7d;
+  let stance: string;
+  let sized: number = stake;
+  if (ratio >= 2) {
+    stance = `a core position: the model prices it at ${s.multiple.toFixed(2)}× its TVL against a ${median.toFixed(2)}× median for ${cat}, so it is priced rich against its peers`;
+  } else if (ratio >= 0.5) {
+    stance = `a standard position: the model prices it at ${s.multiple.toFixed(2)}× its TVL against a ${median.toFixed(2)}× median for ${cat}, so it is priced in line with its peers`;
+  } else {
+    stance = `a small position, not a core one: the model prices it at ${s.multiple.toFixed(2)}× its TVL against a ${median.toFixed(2)}× median for ${cat}, so the rank comes from size, not a rich multiple`;
+  }
+  let modifier = '';
+  if (move !== null && move <= -20) {
+    sized = Math.max(25, Math.round(stake / 2));
+    modifier = ` TVL fell ${Math.abs(Math.round(move))}% in seven days, so start at half the planned stake — $${sized} — and add the rest only if the next weekly reading steadies.`;
+  } else if (move !== null && move >= 30) {
+    modifier = ` TVL jumped ${Math.round(move)}% in seven days and the model discounts hot money, so do not chase the spike — hold the planned stake and no more.`;
+  }
+  return {
+    action: `Size this as ${stance}. Put $${sized} in.${modifier}`,
+    cost: `$${sized} of capital and ${gasNote(firstChain(p))}`,
+    time: '10 minutes to size and fund',
+  };
+}
+
+/**
+ * Step 5 — hold, with a re-check cadence set by age and the seven-day move:
+ * young protocols hold longest, falling ones get checked before anything is
+ * added, and a hot spike is left to settle instead of being chased.
+ */
+function holdStep(s: Scored): PlanStep {
+  const p = s.proto;
+  const hold = holdDays(s.ageDays);
+  const move = p.change_7d;
+  let check = `re-check the weekly TVL once a week while it holds`;
+  if (move !== null && move <= -20) {
+    check = `re-check the weekly TVL before adding anything, and add nothing while it keeps falling`;
+  } else if (move !== null && move >= 30) {
+    check = `let the spike settle for two weekly readings before adding anything`;
+  } else if (s.ageDays !== null && s.ageDays < 180) {
+    check = `let it survive a full points cycle before judging the position`;
+  }
+  return {
+    action: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot, and ${check}`,
+    cost: `the stake stays in the position`,
+    time: `${hold} days of holding`,
+  };
+}
+
+/**
+ * Step 7 — the watch step: the two numbers that would move this protocol's
+ * rank, with the model's own slopes behind them. The growth coefficient is
+ * negative, so a hot week cuts the implied value; doubling TVL lifts it by
+ * the fitted slope's factor.
+ */
+function signalStep(s: Scored, fit: PeerFit): PlanStep {
+  const p = s.proto;
+  const move = p.change_7d;
+  const growth10 = Math.pow(10, fit.growthCoef * 0.1);
+  const doubleTvl = Math.pow(2, fit.slope);
+  const growthWord = growth10 < 1
+    ? `a 10-point rise in the seven-day change would cut the implied value to about ${Math.round(growth10 * 100)}% of what it is now, because the fit discounts hot money`
+    : `a 10-point rise in the seven-day change would lift the implied value to about ${Math.round(growth10 * 100)}% of what it is now`;
+  const now = move === null
+    ? 'the seven-day change is unreported, so the growth term is zero'
+    : `the seven-day change is ${move >= 0 ? '+' : ''}${move.toFixed(1)}%, giving a growth term of ${s.growthTerm.toFixed(3)}`;
+  return {
+    action: `Watch two numbers: ${now}, and ${growthWord}. Doubling TVL would lift the implied value by about ${Math.round((doubleTvl - 1) * 100)}% at the fitted slope of ${fit.slope.toFixed(2)} — check the TVL weekly and re-rank the position when either number moves`,
+    cost: 'free to check',
+    time: '5 minutes each week to check',
+  };
+}
+
+/**
+ * Step 8 — exit, with a trigger: the hold must be served and the position
+ * must have been checked on the protocol's own rewards page; a position that
+ * earned nothing while its TVL kept falling exits first.
+ */
+function exitStep(s: Scored, hold: number): PlanStep {
+  const p = s.proto;
+  const chain = firstChain(p);
+  const move = p.change_7d;
+  const early = move !== null && move <= -20
+    ? ` If the rewards page shows nothing earned and the seven-day TVL is still falling, exit this one first — it is the weakest name in the book.`
+    : '';
+  return {
+    action: `After ${hold} days, open the protocol's own points or rewards page from the link it publishes and check what the position has earned, then unwind in the reverse order you entered — second action first, main position on ${chain} last — so nothing is left staked or locked.${early}`,
+    cost: `${gasNote(chain)} to unwind`,
+    time: '20 minutes to check and unwind',
+  };
+}
+
+/** The full eight-step plan for one scored protocol. */
+export function farmPlan(s: Scored, fit: PeerFit): PlanStep[] {
+  const p = s.proto;
   const chain = firstChain(p);
   const stake = stakeSize(p);
-  const hold = holdDays(ageDays);
+  // A falling seven-day TVL halves the stake everywhere in the plan, so the
+  // sizing step and the main action never contradict each other.
+  const effectiveStake = p.change_7d !== null && p.change_7d <= -20
+    ? Math.max(25, Math.round(stake / 2))
+    : stake;
+  const hold = holdDays(s.ageDays);
   const gas = gasNote(chain);
   return [
+    sizingStep(s, stake),
     {
-      action: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline on paper',
-      cost: 'under $3 in gas for the first transaction',
-      time: '5 minutes to set the wallet up',
-    },
-    {
-      action: mainAction(p, stake, chain),
-      cost: `$${stake} of capital and ${gas}`,
+      action: mainAction(p, effectiveStake, chain),
+      cost: `$${effectiveStake} of capital and ${gas}`,
       time: '15 minutes to put the position on',
     },
     {
@@ -217,26 +325,14 @@ export function farmPlan(p: Proto, ageDays: number | null): PlanStep[] {
       cost: 'about $2 in gas a week',
       time: '10 minutes each week',
     },
-    {
-      action: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot`,
-      cost: `the $${stake} stays in the position`,
-      time: `${hold} days of holding`,
-    },
-    {
-      action: `Before you withdraw, open the protocol's own points or rewards page from the link it publishes and check what the position has earned`,
-      cost: 'free to check, and never pay to claim',
-      time: '10 minutes to check',
-    },
-    riskStep(p, ageDays),
-    {
-      action: 'Write the wallet, the dates and every transaction in a farm log, then unwind in the reverse order you entered so nothing is left staked or locked',
-      cost: 'free, apart from the log',
-      time: '5 minutes to write it up',
-    },
+    holdStep(s),
+    riskStep(s),
+    signalStep(s, fit),
+    exitStep(s, hold),
   ];
 }
 
-/** A protocol's plan as the board's flat strings. */
-export function farmSteps(p: Proto, ageDays: number | null): string[] {
-  return farmPlan(p, ageDays).map(flattenStep);
+/** A scored protocol's plan as the board's flat strings. */
+export function farmSteps(s: Scored, fit: PeerFit): string[] {
+  return farmPlan(s, fit).map(flattenStep);
 }
