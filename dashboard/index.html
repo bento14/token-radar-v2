@@ -25,6 +25,12 @@
 <main>
   <section id="view-board" class="view on" aria-label="Ranked board">
     <div class="stats" id="stats"></div>
+    <p class="cover" id="coverNote"></p>
+    <div class="chart-block">
+      <h2>Top 10 by implied value</h2>
+      <div class="chart" id="topChart" role="img" aria-label="Bar chart of the ten largest implied values"></div>
+      <p class="chart-note">Bars are the ten largest implied values on the board; the full ranked board follows below.</p>
+    </div>
     <form class="controls" id="controls" action="#" onsubmit="return false">
       <label>Search <input id="q" type="search" placeholder="name or slug" autocomplete="off"></label>
       <label>Category <select id="cat"><option value="">All categories</option></select></label>
@@ -56,12 +62,12 @@
         <tbody id="rows"></tbody>
       </table>
     </div>
-    <p class="hint">Click a row for its detail: the model's arithmetic, its peer context and its eight-step farm plan.</p>
+    <p class="hint">Click a row for its detail: why it ranks here, the model's arithmetic, its nearest traded peers and its eight-step farm plan.</p>
     <article class="detail" id="detail" aria-live="polite"></article>
   </section>
   <section id="view-live" class="view" aria-label="Traded peers">
     <h2>The traded peers the model is fitted on</h2>
-    <p class="sec-lede">These protocols already have a token, so the board shows the market's own value for them — their market cap — not a model's. They are the comparables: the regression is fitted on <span id="liveN"></span> of them, and the category shifts come from their residuals.</p>
+    <p class="sec-lede">These protocols already have a token, so the board shows the market's own value for them — their market cap — not a model's. They are the comparables: the regression is fitted on <span id="liveN"></span> of them, and the category shifts come from their residuals. A pre-token protocol's detail view names the three traded peers in its own category whose TVL is closest to its own.</p>
     <div class="board-wrap">
       <table class="board" id="liveTable">
         <thead><tr><th>Protocol</th><th>Category</th><th>TVL</th><th>Market cap</th><th>MCap / TVL</th><th>7d</th></tr></thead>
@@ -88,8 +94,9 @@
       <h3>How the board is built</h3>
       <ol class="steps">
         <li>The snapshot's <b id="scannedN"></b> protocols are scanned. A protocol is rankable when it records no token, is not a centralised exchange, a bridge, a canonical bridge or a restaked-BTC product, is not a versioned pool, is not a wrapped or staked product of a token that already trades, and does not begin with an exchange's name. Bridges stay off the board because the token they move already trades under another name.</li>
-        <li>Every protocol on the snapshot's watchlist is ranked — the watchlist is the floor, never the ceiling — plus every other rankable protocol, <b id="boardN"></b> rows in all.</li>
-        <li>Each row's farm plan is eight steps built from the protocol's own category, chains, TVL, age and seven-day move, with a cost and a time on every step.</li>
+        <li>Every protocol on the snapshot's watchlist is ranked — the watchlist is the floor, never the ceiling — plus every other rankable protocol, <b id="boardN"></b> rows in all. The board covers <b id="coverN"></b> of the watchlist's protocols.</li>
+        <li>Each row's farm plan is eight steps built from the protocol's own category, chains, TVL, age, seven-day move, implied multiple against its category's traded median, and the fitted slopes — with a cost and a time on every step. The first step sizes the position from the model's conviction; the seventh names the two numbers that would move the protocol's rank.</li>
+        <li>Each row also carries a verdict: which fitted term drives its rank, how its multiple compares with its category's traded median, and what its seven-day move says — and the three traded peers in its category whose TVL is closest to its own.</li>
         <li>The page renders with no network: all figures come from the data file written beside it by the same program that wrote the board.</li>
       </ol>
       <p class="fine">Source: <span id="srcNote"></span>. The snapshot carries no ranking, no implied value and no farm plan — deriving them is this entry's work. A protocol on the board records no token; that is not proof it has none.</p>
